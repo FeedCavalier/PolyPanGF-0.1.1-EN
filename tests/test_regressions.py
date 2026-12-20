@@ -1,6 +1,9 @@
 import json
 import io
 from contextlib import redirect_stdout
+from unittest.mock import patch
+
+from polypangf.analysis import expression
 from pathlib import Path
 import tempfile
 import unittest
@@ -273,6 +276,43 @@ class WorkflowRegressions(unittest.TestCase):
             self.assertEqual(summary["units"], 2)
             self.assertEqual(summary["classes"], {"Specific": 1})
             self.assertEqual(int(read_tsv(dest / "groups.tsv")[0]["present_units"]), 1)
+
+
+            write_tsv(root / "unevaluable.tsv", [{"group": "OG1", "dataset": "B"}],
+                      ["group", "dataset"])
+            summary = pan(
+                {"manifest": str(root / "datasets.tsv"), "output": str(output),
+                 "_base": str(root), "pan": {"unevaluable": "unevaluable.tsv"}}, dest
+            )
+            self.assertEqual(summary["classes"], {"Not evaluable": 1})
+            self.assertEqual(summary["accumulation_complete_groups"], 0)
+            self.assertEqual(read_tsv(dest / "presence.tsv")[0]["B"], "")
+            self.assertEqual(read_tsv(dest / "groups.tsv")[0]["evaluable_units"], "1")
+
+    def test_architecture_stratification_keeps_group_composition(self):
+        candidates = [
+            {"uid": f"A__{i}", "gene_id": f"g{i}", "protein_id": f"p{i}",
+             "dataset": "A", "group": f"OG{i // 2}", "architecture": "x" if i < 2 else "y",
+             "coverage_class": "Core"}
+            for i in range(4)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_tsv(root / "matrix.tsv", [
+                {"gene_id": f"g{i}", "s1": a, "s2": b, "s3": c}
+                for i, (a, b, c) in enumerate([(1, 2, 3), (2, 4, 8), (9, 4, 1), (8, 3, 1)])
+            ], ["gene_id", "s1", "s2", "s3"])
+            write_tsv(root / "samples.tsv", [
+                {"sample": f"s{i}", "stage": f"t{i}"} for i in range(1, 4)
+            ], ["sample", "stage"])
+            cfg = {"_base": str(root), "seed": 42, "expression": {
+                "dataset": "A", "matrix": "matrix.tsv", "samples": "samples.tsv",
+                "permutations": 29, "permutation_strata": "architecture"
+            }}
+            with patch("polypangf.analysis.loci", return_value=candidates):
+                result = expression(cfg, root)
+            self.assertEqual(result["permutation_strata"], "architecture")
+            self.assertAlmostEqual(result["permutation_p"], 1)
 
 
 if __name__ == "__main__":

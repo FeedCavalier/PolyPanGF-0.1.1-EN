@@ -161,19 +161,34 @@ def command(args, cwd, log, stdout=None, timeout=None):
 @contextmanager
 def project_lock(output):
     """OS releases this advisory lock after a crash. Stale metadata cannot block retries."""
-    import fcntl
-
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    with (output / ".polypangf.lock").open("a+") as handle:
+    with (output / ".polypangf.lock").open("a+b") as handle:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            def lock():
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+            def unlock():
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            def lock():
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def unlock():
+                fcntl.flock(handle, fcntl.LOCK_UN)
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+            lock()
+        except (BlockingIOError, PermissionError) as exc:
             raise InputError(f"Another PolyPanGF process is writing {output}") from exc
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            unlock()
 
 
 class Runner:

@@ -5,10 +5,12 @@ import io
 import json
 from pathlib import Path
 import re
+import runpy
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = runpy.run_path(str(ROOT / "src/polypangf/__init__.py"))["__version__"]
 
 
 def audit(name, data):
@@ -39,9 +41,13 @@ def audit(name, data):
 
 def main():
     files = {}
-    for name in ["README.md", "CHANGELOG.md", "PRIVACY.md", "VALIDATION.md", "pyproject.toml", "environment.yml", ".gitignore"]:
+    for name in ["README.md", "CHANGELOG.md", "PRIVACY.md", "VALIDATION.md", "pyproject.toml", "environment.yml", ".gitignore", "LICENSE"]:
         files[name] = (ROOT / name).read_bytes()
-    for directory, pattern in [("src/polypangf", "*.py"), ("tests", "test_*.py"), ("dist", "*.whl")]:
+    wheel = ROOT / "dist" / f"polypangf-{VERSION}-py3-none-any.whl"
+    if not wheel.is_file():
+        raise FileNotFoundError(f"Build {wheel.name} before packaging")
+    files[wheel.relative_to(ROOT).as_posix()] = wheel.read_bytes()
+    for directory, pattern in [("src/polypangf", "*.py"), ("tests", "test_*.py")]:
         for path in (ROOT / directory).glob(pattern):
             files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
     files["validation/build_english_release.py"] = Path(__file__).read_bytes()
@@ -51,13 +57,13 @@ def main():
             files["example/" + path.name] = path.read_bytes()
     for name, data in files.items():
         audit(name, data)
-    files["RELEASE_AUDIT.json"] = (json.dumps({"version": "0.1.1", "language": "English", "allowlist": True, "audited_files": len(files), "privacy_findings": 0, "nested_wheel_checked": True}, indent=2) + "\n").encode()
+    files["RELEASE_AUDIT.json"] = (json.dumps({"version": VERSION, "language": "English", "allowlist": True, "audited_files": len(files), "privacy_findings": 0, "nested_wheel_checked": True}, indent=2) + "\n").encode()
     files["SHA256SUMS.txt"] = ("\n".join(hashlib.sha256(data).hexdigest() + "  " + name for name, data in sorted(files.items())) + "\n").encode()
-    destination = ROOT / "release/PolyPanGF-0.1.1-English.zip"
+    destination = ROOT / f"release/PolyPanGF-{VERSION}-English.zip"
     destination.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as output:
         for name, data in sorted(files.items()):
-            output.writestr("PolyPanGF-0.1.1/" + name, data)
+            output.writestr(f"PolyPanGF-{VERSION}/" + name, data)
     with zipfile.ZipFile(destination) as output:
         assert output.testzip() is None
     print(json.dumps({"files": len(files), "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}))

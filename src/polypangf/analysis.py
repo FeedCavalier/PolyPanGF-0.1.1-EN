@@ -54,7 +54,7 @@ def enrichment(cfg, dest):
             category: {
                 row["gene_id"] for row in rows if row["coverage_class"] == category
             }
-            for category in CLASSES
+            for category in CLASSES if category != "Not evaluable"
         }
     )
     tests = []
@@ -169,6 +169,9 @@ def expression(cfg, dest):
         )
     summary = []
     grouped = defaultdict(list)
+    stratum = settings.get("permutation_strata", "none")
+    if stratum not in ("none", "architecture"):
+        raise InputError("expression.permutation_strata must be none or architecture")
     within_group = []
     for row in candidate_rows:
         values = tracks.get(row["uid"])
@@ -190,11 +193,11 @@ def expression(cfg, dest):
             }
         )
         if values is not None and row["group"]:
-            grouped[row["group"]].append(values)
+            grouped[row["group"]].append((values, row.get("architecture", "unclassified")))
     group_tracks = []
     variable_groups = {}
     for group, vectors in sorted(grouped.items()):
-        mean = np.mean(vectors, axis=0)
+        mean = np.mean([vector for vector, _ in vectors], axis=0)
         group_tracks.append(
             {
                 "group": group,
@@ -203,15 +206,15 @@ def expression(cfg, dest):
             }
         )
         variable = [
-            np.log1p(vector)
-            for vector in vectors
+            (np.log1p(vector), architecture)
+            for vector, architecture in vectors
             if max(vector) > float(settings.get("min_max_expression", 0))
             and np.ptp(vector) > 0
         ]
         if len(variable) >= 2:
             variable_groups[group] = variable
             correlations = [
-                float(np.corrcoef(a, b)[0, 1]) for a, b in combinations(variable, 2)
+                float(np.corrcoef(a, b)[0, 1]) for (a, _), (b, _) in combinations(variable, 2)
             ]
             within_group.append(
                 {
@@ -248,17 +251,24 @@ def expression(cfg, dest):
         "observed_mean_r": None,
         "permutation_p": None,
         "permutations": permutations,
+        "permutation_strata": stratum,
         "permutation_scope": "eligible copies in evaluable multicopy groups; group sizes fixed",
     }
     if variable_groups:
         observed = float(np.mean([row["mean_pearson"] for row in within_group]))
-        vectors = np.array([v for group in variable_groups.values() for v in group])
+        copies = [copy for group in variable_groups.values() for copy in group]
+        vectors = np.array([vector for vector, _ in copies])
+        strata = defaultdict(list)
+        for index, (_, architecture) in enumerate(copies):
+            strata[architecture if stratum == "architecture" else "all"].append(index)
         correlation = np.corrcoef(vectors)
         sizes = [len(group) for group in variable_groups.values()]
         rng = np.random.default_rng(cfg["seed"])
         null = []
         for _ in range(permutations):
-            order = rng.permutation(len(vectors))
+            order = np.arange(len(vectors))
+            for positions in strata.values():
+                order[positions] = rng.permutation(positions)
             offset = 0
             means = []
             for size in sizes:

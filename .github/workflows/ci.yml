@@ -1,0 +1,28 @@
+name: Package validation
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.9', '3.12']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install .
+      - run: polypangf --version
+      - run: python -m unittest discover -s tests -v
+      - run: polypangf init demo
+      - run: polypangf validate -c demo/config.json
+      - run: polypangf run -c demo/config.json
+      - run: polypangf run -c demo/config.json --resume
+      - run: polypangf status -c demo/config.json --verify
+      - run: polypangf stability -c demo/config.json
+      - run: polypangf compare-groups -c demo/config.json --alternate demo/groups.tsv
+      - run: polypangf group-profile -c demo/config.json --group DEMO_CORE
+      - run: polypangf report -c demo/config.json --resume
+      - run: polypangf export -c demo/config.json -o demo_results.zip
+      - run: polypangf verify-export demo_results.zip

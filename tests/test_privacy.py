@@ -5,7 +5,8 @@ import tempfile
 import unittest
 import zipfile
 
-from polypangf.outputs import export_result
+from polypangf.core import InputError
+from polypangf.outputs import export_result, verify_export
 from polypangf.privacy import PortableText
 
 
@@ -22,6 +23,7 @@ class PrivacyTests(unittest.TestCase):
             archive = Path(temporary) / "export.zip"
             export_result(root, archive)
             self.assertEqual((stage / "state.json").read_text(), original)
+            self.assertEqual(verify_export(archive)["status"], "verified")
             with zipfile.ZipFile(archive) as output:
                 state = output.read("report/state.json").decode()
                 self.assertNotIn(temporary, state)
@@ -30,10 +32,27 @@ class PrivacyTests(unittest.TestCase):
                 self.assertIn("</h1>", html)
                 self.assertIn("../plot/a.png", html)
                 self.assertIn("https://example.org/docs", html)
-                self.assertEqual(output.read("report/genes.tsv"), b"gene\n/gene/one\n")
+                self.assertEqual(output.read("report/genes.tsv").decode().splitlines(), ["gene", "/gene/one"])
                 for line in output.read("EXPORT_SHA256SUMS.txt").decode().splitlines():
                     expected, name = line.split("  ", 1)
                     self.assertEqual(hashlib.sha256(output.read(name)).hexdigest(), expected)
+
+    def test_verify_export_rejects_modified_and_unlisted_members(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            expected = hashlib.sha256(b"original").hexdigest()
+            for name, data in (("modified", b"changed"), ("extra", b"original")):
+                archive = root / f"{name}.zip"
+                with zipfile.ZipFile(archive, "w") as output:
+                    output.writestr("report.tsv", data)
+                    output.writestr("PORTABLE_EXPORT.json", "{}")
+                    metadata = hashlib.sha256(b"{}").hexdigest()
+                    output.writestr("EXPORT_SHA256SUMS.txt",
+                                    f"{expected}  report.tsv\n{metadata}  PORTABLE_EXPORT.json\n")
+                    if name == "extra":
+                        output.writestr("unlisted.tsv", "")
+                with self.assertRaises(InputError):
+                    verify_export(archive)
 
     def test_virtual_examples_and_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:

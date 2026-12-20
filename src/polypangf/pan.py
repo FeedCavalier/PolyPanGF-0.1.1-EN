@@ -5,11 +5,11 @@ from pathlib import Path
 import math
 import numpy as np
 
-from .core import InputError, read_tsv, save_json, write_tsv
+from .core import InputError, read_tsv, resolve, save_json, write_tsv
 from .family import candidates
 from .inputs import manifest
 
-CLASSES = ["Core", "Softcore", "Shell", "Specific", "Unassigned"]
+CLASSES = ["Core", "Softcore", "Shell", "Specific", "Not evaluable", "Unassigned"]
 
 
 def classify(present, total, softcore=0.9):
@@ -42,6 +42,16 @@ def pan(cfg, dest):
     for row in rows:
         if assignment[row["uid"]]:
             counts[assignment[row["uid"]]][row["dataset"]] += 1
+    unavailable = defaultdict(set)
+    if settings.get("unevaluable"):
+        path = resolve(cfg["_base"], settings["unevaluable"])
+        for row in read_tsv(path, ["group", "dataset"]):
+            group, dataset = row["group"], row["dataset"]
+            if group not in counts or dataset not in dataset_map:
+                raise InputError(f"Unknown group or analysis dataset in {path}: {group}, {dataset}")
+            if dataset in counts[group]:
+                raise InputError(f"Group {group} is already detected in dataset {dataset}")
+            unavailable[group].add(dataset)
     summaries = []
     presence = []
     copies = []
@@ -49,7 +59,14 @@ def pan(cfg, dest):
     group_classes = {}
     for group, copy_counts in sorted(counts.items()):
         occupied = {dataset_map[dataset][unit] for dataset in copy_counts}
-        category = classify(len(occupied), len(units), threshold)
+        unknown = {
+            name for name in units if name not in occupied and any(
+                sample[unit] == name and sample["dataset"] in unavailable[group]
+                for sample in samples
+            )
+        }
+        evaluable = len(units) - len(unknown)
+        category = classify(len(occupied), evaluable, threshold) if evaluable >= 2 else "Not evaluable"
         group_classes[group] = category
         summaries.append(
             {
@@ -57,18 +74,20 @@ def pan(cfg, dest):
                 "class": category,
                 "present_units": len(occupied),
                 "total_units": len(units),
-                "occupancy": len(occupied) / len(units),
+                "evaluable_units": evaluable,
+                "unevaluable_units": len(unknown),
+                "occupancy": len(occupied) / evaluable,
                 "candidate_loci": sum(copy_counts.values()),
             }
         )
         presence.append(
-            dict(group=group, **{name: int(name in occupied) for name in units})
+            dict(group=group, **{name: "" if name in unknown else int(name in occupied) for name in units})
         )
         copies.append(
             dict(
                 group=group,
                 **{
-                    sample["dataset"]: copy_counts[sample["dataset"]]
+                    sample["dataset"]: "" if sample["dataset"] in unavailable[group] else copy_counts[sample["dataset"]]
                     for sample in samples
                 },
             )
@@ -80,11 +99,12 @@ def pan(cfg, dest):
                     "group": group,
                     "dataset": sample["dataset"],
                     "species": sample["species"],
-                    "observed_copies": count,
+                    "observed_copies": "" if sample["dataset"] in unavailable[group] else count,
+                    "status": "not_evaluable" if sample["dataset"] in unavailable[group] else "detected" if count else "not_detected",
                     "ploidy": sample["ploidy"],
                     "represented_sets": sample["represented_sets"],
-                    "copies_per_represented_set": count
-                    / float(sample["represented_sets"]),
+                    "copies_per_represented_set": "" if sample["dataset"] in unavailable[group]
+                    else count / float(sample["represented_sets"]),
                 }
             )
     locus_rows = [
@@ -103,6 +123,8 @@ def pan(cfg, dest):
             "class",
             "present_units",
             "total_units",
+            "evaluable_units",
+            "unevaluable_units",
             "occupancy",
             "candidate_loci",
         ],
@@ -121,6 +143,7 @@ def pan(cfg, dest):
             "dataset",
             "species",
             "observed_copies",
+            "status",
             "ploidy",
             "represented_sets",
             "copies_per_represented_set",
@@ -134,6 +157,7 @@ def pan(cfg, dest):
         else ["uid", "group", "coverage_class"],
     )
     # Exact expected richness under uniformly drawn subsets. No Monte Carlo subset bias.
+    complete = [row for row in summaries if row["unevaluable_units"] == 0]
     curve = []
     for size in range(1, len(units) + 1):
         denominator = math.comb(len(units), size)
@@ -144,13 +168,13 @@ def pan(cfg, dest):
                 if len(units) - row["present_units"] >= size
                 else 0
             )
-            for row in summaries
+            for row in complete
         )
         expected_core = sum(
             math.comb(row["present_units"], size) / denominator
             if row["present_units"] >= size
             else 0
-            for row in summaries
+            for row in complete
         )
         curve.append(
             {
@@ -166,6 +190,7 @@ def pan(cfg, dest):
         "unit": unit,
         "units": len(units),
         "groups": len(summaries),
+        "accumulation_complete_groups": len(complete),
         "assigned_loci": sum(bool(row["group"]) for row in locus_rows),
         "unassigned_loci": sum(not row["group"] for row in locus_rows),
         "classes": dict(Counter(row["class"] for row in summaries)),

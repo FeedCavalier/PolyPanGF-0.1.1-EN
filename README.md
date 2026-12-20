@@ -1,18 +1,18 @@
 # PolyPanGF
 
-PolyPanGF 0.1.1 is an English-language toolkit for pan-gene-family analysis across mixed-ploidy genome assemblies. It combines family identification, orthogroup integration, occupancy and copy-number summaries, optional downstream analyses, figures and reports.
+PolyPanGF 1.0 is an English-language toolkit for pan-gene-family analysis across mixed-ploidy genome assemblies. It combines family identification, orthogroup integration, occupancy and copy-number summaries, optional downstream analyses, figures and reports.
 
 The toolkit records species occupancy, dataset copy number, biological ploidy and assembly representation as separate quantities. All paths shown in this documentation are relative examples or virtual placeholders.
 <img width="2161" height="2881" alt="download" src="https://github.com/user-attachments/assets/5d93f58b-2912-46b6-810c-619e7038413d" />
 
 ## Installation
 
-PolyPanGF supports Linux and Python 3.9 or later. Install the Python package from the source directory or the supplied wheel.
+PolyPanGF requires Python 3.9 or later. Linux is recommended for workflows that call external bioinformatics tools. The bundled import-based workflow also runs on Windows. Install the Python package from the source directory or the supplied wheel.
 
 ```bash
 python -m pip install .
 # Alternatively, install the wheel supplied in dist/
-python -m pip install dist/polypangf-0.1.1-py3-none-any.whl
+python -m pip install dist/polypangf-1.0-py3-none-any.whl
 polypangf --version
 ```
 
@@ -36,6 +36,7 @@ polypangf run -c demo/config.json
 polypangf run -c demo/config.json --resume
 polypangf status -c demo/config.json --verify
 polypangf export -c demo/config.json -o demo_results.zip
+polypangf verify-export demo_results.zip
 ```
 
 The generated example uses explicitly synthetic data. It exercises the Python workflow without requiring HMMER or orthology programs. Real biological analyses use user-supplied proteomes, annotations and analysis inputs.
@@ -66,6 +67,7 @@ The generated example uses explicitly synthetic data. It exercises the Python wo
 | `run` | Execute the configured workflow |
 | `status` | Inspect completed stages and failed work directories |
 | `export` | Create a path-sanitized result ZIP with checksums |
+| `verify-export` | Verify the contents and checksums of an exported ZIP offline |
 
 Use `polypangf COMMAND --help` for command-specific options. Analysis commands accept the following common arguments.
 
@@ -197,7 +199,7 @@ For MCScanX distributions that omit tandem-edge output, the adapter derives edge
 - Softcore groups meet the configured occupancy threshold among the remaining groups.
 - Shell groups contain the remaining multi-unit groups.
 
-Unassigned candidates form a separate category. `copies_per_represented_set` divides observed copies by declared represented sets. It is a descriptive quantity whose interpretation depends on assembly and annotation completeness. Accumulation curves use the exact expected richness over all equally sized subsets.
+Unassigned candidates form a separate category. `copies_per_represented_set` divides observed copies by declared represented sets. It is a descriptive quantity whose interpretation depends on assembly and annotation completeness. Optionally provide a tab-separated file via `pan.unevaluable` with columns `group` and `dataset`. List group–dataset pairs whose absence cannot be assessed because of assembly or annotation limitations. A detected locus overrides missing evidence from another assembly of the same species. A species without a detection is unevaluable if any declared assembly of that species is unevaluable. Empty matrix cells indicate unevaluable observations, while zero indicates a group was not detected. Occupancy classes use the evaluable denominator and require at least two evaluable units. Accumulation curves use only groups with complete unit coverage information.
 
 ## Optional analyses
 
@@ -245,7 +247,7 @@ markers:
 
 The matrix contains `gene_id` and numeric sample columns. Sample metadata contains `sample,stage`. Stages follow their first appearance in metadata, and replicate values are averaged per stage. Missing genes are recorded explicitly. Values must be finite and nonnegative.
 
-Tau describes stage specificity. Within-group correlations use log(1+value) trajectories and equal weighting across evaluable multicopy groups. The one-sided permutation test fixes group sizes and uses a plus-one correction. This version provides unstratified permutations.
+Tau describes stage specificity. Within-group correlations use log(1+value) trajectories and equal weighting across evaluable multicopy groups. The one-sided permutation test fixes group sizes and uses a plus-one correction. Set `expression.permutation_strata: architecture` to shuffle only among loci with the same candidate architecture, preserving the architecture composition within each group. The default `none` preserves unstratified behavior.
 
 ### Enrichment
 
@@ -273,7 +275,7 @@ Marker tables contain `dataset,gene_id,assay,stage,cluster,padj`. Matched record
 
 The CLI and external-program wrapper use `LANG=C.UTF-8`, `LC_ALL=C.UTF-8` and `LANGUAGE=en`. Input identifiers support UTF-8. English documentation, examples and release metadata use portable names and virtual example paths.
 
-Each local stage records execution-time configuration, file hashes, elapsed time and provenance. A project lock prevents concurrent writes. Transactional stage publication retains the previous complete result when recomputation fails.
+Each local stage records the execution-time configuration, Python version, external executable hashes and detectable version banners, elapsed time and provenance. A project lock prevents concurrent writes. Transactional stage publication retains the previous complete result when recomputation fails.
 
 `export` replaces recorded machine paths and host identifiers with virtual example values in shared text artifacts. Relative HTML links are retained. Stage manifests describe execution-time hashes, while `EXPORT_SHA256SUMS.txt` verifies redistributed bytes. Use the local project directory for resumed analysis and the exported archive for review or sharing.
 
@@ -284,7 +286,7 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-See `VALIDATION.md` for the release validation scope and `PRIVACY.md` for distribution checks. Functional regression checks and method-performance benchmarks are recorded as separate activities. Project release licensing is pending, and third-party software and data retain their source licenses.
+See `VALIDATION.md` for the release validation scope and `PRIVACY.md` for distribution checks. Functional regression checks and method-performance benchmarks are recorded as separate activities. PolyPanGF is available under the MIT License. Third-party software and data retain their source licenses.
 
 ## Method references
 
@@ -296,3 +298,82 @@ See `VALIDATION.md` for the release validation scope and `PRIVACY.md` for distri
 - FastTree, DOI 10.1371/journal.pone.0009490.
 - PAL2NAL, DOI 10.1093/nar/gkl315.
 - YN00, DOI 10.1093/oxfordjournals.molbev.a026236.
+
+## Post-run audits and group figures
+
+Run these commands against an existing project with completed pan-family results.
+
+```bash
+polypangf stability -c demo/config.json
+polypangf compare-groups -c demo/config.json --alternate alternate_groups.tsv
+polypangf group-profile -c demo/config.json --group DEMO_CORE
+polypangf group-profile -c demo/config.json --gene a1 --dataset DIP --force
+```
+
+- **Stability** reports the lowest and highest possible occupancy in the full panel and the resulting range of classes when unevaluable units are resolved. It also reports changes after omitting each unit when at least three units are available. With species occupancy, it substitutes each available assembly in turn for the pooled evidence from the same species. Membership is held fixed in each scenario. These results describe sensitivity of coverage classification.
+- **Comparison** accepts a long TSV with `group,dataset,gene_id` or an OrthoFinder-style wide table on the same family inventory. Pre-filter whole-genome tables to the analysis panel and target family. Group names can differ between files. Output includes locus assignments, overlap sizes, group splits and merges, and counts of pairs placed together. A split or merge is relative to the designated baseline.
+- **Group profiles** export PDF, SVG and 300 dpi PNG with dataset-level copy counts and member coordinates. If the project has matching stage expression, the profile adds an aligned heatmap of log2-transformed stage means. Pale gray in the heatmap means expression is unavailable. Supply `--anchors anchors.tsv` to annotate direct same-group links using a deduplicated set of `uid_a,uid_b` pairs. Coordinates refer to each member's named chromosome. Each panel ships with its source table. Figures use dataset IDs so they remain readable with multiple assemblies per species.
+
+Each audit writes to its own directory in the project results. Use `--resume` to reuse matching results or update them when inputs change. Use `--force` to regenerate a figure for a new query.
+
+## Figure design
+
+The figure suite uses a shared palette for occupancy classes and a gray-violet
+fill for unavailable observations. Protein properties and sensitivity use
+boxes with half-density overlays. Group-median Ka/Ks uses a mirrored density
+around the box. Densities are drawn when there are at least five values
+and at least three distinct observations. Boxes show quartiles and the median.
+Whiskers use 1.5 times the interquartile range, and squares mark outliers.
+Density widths are normalized within each class. Accumulation uses filled
+steps to represent an exact expectation at each integer subset size.
+TE panels show mean bin-level coverage and the family-minus-background
+difference. Enrichment separates the foreground fraction and overlap count from
+adjusted significance. Group profiles show actual coordinate intervals and
+preserve the order of member rows across position and expression panels.
+Axes adapt chromosome coordinates to bp, kb or Mb.
+
+The density and matrix implementations adapt design patterns from the official
+[Matplotlib violin plot gallery](https://matplotlib.org/stable/gallery/statistics/violinplot.html)
+and [annotated heatmap gallery](https://matplotlib.org/stable/gallery/images_contours_and_fields/image_annotated_heatmap.html).
+Plots export to vector PDF and SVG plus 300 dpi PNG. Very large heatmap layers
+are rasterized independently, keeping labels and legends editable in vector exports.
+
+### Manuscript overview and orthogroup evidence figures
+
+The primary `pan_family_atlas` joins expected sampling accumulation, coverage
+class counts, occupancy and representation-adjusted copy number. Both matrices
+share their orthogroup order. The annotation strip maps group categories to the
+matrix columns, and the marginal bars show the number of detected groups per
+occupancy unit. The orthogroup figure aligns its genomic positions with a
+symmetric matrix of supplied direct anchors and the stage-expression matrix
+when available. Uncolored off-diagonal cells indicate a pair without a record
+in the supplied anchor table. Group comparisons also provide a shared-membership
+matrix for up to 12 of the largest overlapping groups on each side. The TSV
+outputs retain the complete comparison.
+
+Figure design references include the paper's
+[ComplexHeatmap code](https://github.com/jokergoo/ComplexHeatmap_v2_paper_code)
+for aligned genomic matrices and annotations, the
+[PGFAT study](https://doi.org/10.1016/j.indcrop.2026.123397)
+for the pan-family overview, and
+[GENESPACE](https://doi.org/10.7554/eLife.78526)
+for the joint presentation of genomic position and homology evidence.
+
+## Review and share a completed project
+
+Open `results/report/report.html` in a browser to review the analysis and its
+figures. To include audit figures, first run the post-run audit commands and then
+refresh the report with `polypangf report -c demo/config.json --resume`. An
+included audit links its vector PDF and source table. The report flags audits
+whose inputs changed or whose listed files failed verification.
+
+Run `polypangf status -c demo/config.json --verify` to verify outputs in the
+working project. After exporting, run `polypangf verify-export demo_results.zip`
+on the sender or recipient computer. This checks that the archive contains
+exactly the files listed in its checksum manifest and that their bytes match.
+The recipient needs the ZIP file only. The checksum validates integrity against
+the enclosed manifest.
+
+The HTML report opens with the combined atlas. Its component panels and raw
+run summaries are in collapsed sections. Individual plot files remain
+available for reuse. Main figures link to their vector exports.

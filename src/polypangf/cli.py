@@ -28,8 +28,9 @@ from .analysis import enrichment, expression, markers
 from .evolution import te, kaks, duplication
 from .synteny import synteny
 from .motifs import motifs
-from .outputs import plot, report, export_result
+from .outputs import audit_report_inputs, export_result, plot, report, verify_export
 from .example import initialize
+from .audit import stability, compare, profile
 
 FUNCTIONS = {
     "prepare": prepare,
@@ -63,6 +64,7 @@ PATHS = {
     "identification": ["candidates"],
     "orthology": ["groups", "script", "ploidy", "sequence_ids", "species_ids"],
     "expression": ["matrix", "samples"],
+    "pan": ["unevaluable"],
     "enrichment": ["term2gene", "background", "valid_terms"],
     "te": ["intervals", "chrom_sizes"],
     "duplication": ["table"],
@@ -89,7 +91,7 @@ SECTION_KEYS = {
         "allow_nonfamily",
         "search",
     },
-    "pan": {"unit", "softcore_fraction"},
+    "pan": {"unit", "softcore_fraction", "unevaluable"},
     "tree": set(),
     "motifs": {"number", "min_width", "max_width", "pvalue"},
     "expression": {
@@ -98,6 +100,7 @@ SECTION_KEYS = {
         "samples",
         "permutations",
         "min_max_expression",
+        "permutation_strata",
     },
     "enrichment": {
         "dataset",
@@ -332,6 +335,20 @@ def validate(cfg, deep=True, targets=None):
     }
 
 
+def executable_version(path):
+    flags = {"hmmsearch": "-h", "fasttree": "-help", "meme": "-version", "fimo": "--version"}
+    flag = flags.get(Path(path).stem.lower(), "--version")
+    try:
+        probe = subprocess.run(
+            [path, flag], capture_output=True, text=True, errors="replace",
+            timeout=5, env=english_environment(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = (probe.stdout + "\n" + probe.stderr).splitlines()
+    return next((line.strip()[:200] for line in lines if "version" in line.lower()), None)
+
+
 def doctor(cfg=None):
     required = (
         required_tools(cfg)
@@ -362,6 +379,7 @@ def doctor(cfg=None):
         result["executables"][name] = {
             "path": path,
             "sha256": sha256(path) if path else None,
+            "version": executable_version(path) if path else None,
         }
         if not path:
             result["required_missing"].append(name)
@@ -379,8 +397,7 @@ def doctor(cfg=None):
         if probe.returncode:
             result["required_missing"].append("python-igraph for pSONIC")
     result["ready"] = (
-        sys.platform.startswith("linux")
-        and all(result["packages"].values())
+        all(result["packages"].values())
         and not result["required_missing"]
     )
     return result
@@ -419,6 +436,8 @@ def execute(cfg, selected, args):
                 for path in runner.directory(dependency).rglob("*")
                 if path.is_file()
             ]
+        if name == "report":
+            files += audit_report_inputs(Path(cfg["output"]))
         # Track executable content as well as configuration and data hashes.
         relevant = {
             "identify": ["hmmsearch"]
@@ -426,6 +445,7 @@ def execute(cfg, selected, args):
             else [],
             "orthology": [
                 "orthofinder",
+                "mcl",
                 cfg.get("orthology", {}).get("search", "diamond"),
             ]
             if cfg.get("orthology", {}).get("backend") == "orthofinder"
@@ -434,16 +454,21 @@ def execute(cfg, selected, args):
             "kaks": ["mafft", "pal2nal.pl", "yn00"],
         }.get(name, [])
         if name == "synteny":
-            relevant = ["orthofinder", "diamond", "MCScanX"]
+            relevant = ["orthofinder", "diamond", "mcl", "MCScanX"]
         if name == "motifs":
             relevant = ["meme", "fimo"]
+        if name == "orthology" and cfg.get("orthology", {}).get("backend") == "psonic":
+            relevant = [cfg["orthology"].get("python", sys.executable)]
+        stage_params = dict(params)
+        stage_params["runtime"] = {"python": sys.version.split()[0], "tools": {}}
         for executable in relevant:
             path = shutil.which(executable) or (
                 shutil.which("fasttree") if executable == "FastTree" else None
             )
             if path:
                 files.append(Path(path))
-        runner.run(name, lambda work: FUNCTIONS[name](cfg, work), files, params)
+                stage_params["runtime"]["tools"][Path(executable).name] = executable_version(path)
+        runner.run(name, lambda work: FUNCTIONS[name](cfg, work), files, stage_params)
 
     if args.dry_run:
         for stage in selected:
@@ -468,6 +493,49 @@ def execute(cfg, selected, args):
         "output": cfg["output"],
     }
 
+
+
+def run_audit(cfg, args):
+    root = Path(cfg["output"])
+    command = args.command
+    inputs = []
+    parameters = {"_base": cfg["_base"]}
+    if command == "stability":
+        pan_state = root / "pan/summary.json"
+        if not pan_state.is_file():
+            raise InputError("Run polypangf pan before stability")
+        settings = json.loads(pan_state.read_text(encoding="utf-8"))
+        unit = settings["unit"]
+        threshold = settings["softcore_fraction"]
+        inputs = [pan_state, root / "pan/presence.tsv", root / "pan/copy_representation.tsv"]
+        parameters.update(unit=unit, threshold=threshold)
+
+        def analyze(work):
+            return stability(root, work, unit, threshold)
+    elif command == "compare-groups":
+        alternate = Path(args.alternate).resolve()
+        inputs = [root / "pan/loci.tsv", alternate]
+
+        def analyze(work):
+            return compare(root, work, alternate)
+    else:
+        anchors = Path(args.anchors).resolve() if args.anchors else None
+        inputs = [root / "pan/loci.tsv", root / "pan/copy_representation.tsv"]
+        expression = root / "expression/locus_stage_expression.tsv"
+        if expression.is_file():
+            inputs.append(expression)
+        if anchors:
+            inputs.append(anchors)
+        parameters.update(gene=args.gene, group=args.group, dataset=args.dataset)
+
+        def analyze(work):
+            return profile(root, work, args.gene, args.group, args.dataset, anchors)
+    with project_lock(root):
+        destination = Runner(cfg, resume=args.resume, force=args.force).run(
+            command, analyze, inputs, parameters
+        )
+    state = json.loads((destination / "state.json").read_text(encoding="utf-8"))
+    return {"output": str(destination), **state["summary"]}
 
 def main(argv=None):
     os.environ.update(english_environment())
@@ -502,6 +570,26 @@ def main(argv=None):
     )
     check.add_argument("-c", "--config", required=True)
     check.add_argument("-o", "--archive", required=True)
+    verify = subs.add_parser("verify-export", help="Verify a portable result ZIP")
+    verify.add_argument("archive", help="Path to a PolyPanGF portable result ZIP")
+    for name, help_text in [
+        ("stability", "Audit occupancy bounds and sensitivity to panel composition"),
+        ("compare-groups", "Compare orthogroup assignments for the same locus inventory"),
+        ("group-profile", "Draw a publication-ready orthogroup figure"),
+    ]:
+        sub = subs.add_parser(name, help=help_text)
+        sub.add_argument("-c", "--config", required=True)
+        mode = sub.add_mutually_exclusive_group()
+        mode.add_argument("--resume", action="store_true")
+        mode.add_argument("--force", action="store_true")
+        if name == "compare-groups":
+            sub.add_argument("--alternate", required=True, help="Alternate grouping TSV")
+        if name == "group-profile":
+            target = sub.add_mutually_exclusive_group(required=True)
+            target.add_argument("--gene")
+            target.add_argument("--group")
+            sub.add_argument("--dataset", help="Resolve a gene ID shared by multiple datasets")
+            sub.add_argument("--anchors", help="Optional TSV with uid_a and uid_b columns")
     for name in ["run"] + list(FUNCTIONS):
         sub = subs.add_parser(
             name,
@@ -546,6 +634,8 @@ def main(argv=None):
     try:
         if args.command == "init":
             result = initialize(args.directory)
+        elif args.command == "verify-export":
+            result = verify_export(args.archive)
         elif args.command == "doctor":
             result = doctor(load_config(args.config) if args.config else None)
             print(json.dumps(result, indent=2))
@@ -581,6 +671,8 @@ def main(argv=None):
                     json.loads(path.read_text())
                     for path in (root / "failures").glob("*.json")
                 ]
+            elif args.command in {"stability", "compare-groups", "group-profile"}:
+                result = run_audit(cfg, args)
             elif args.command == "export":
                 with project_lock(cfg["output"]):
                     result = export_result(cfg["output"], args.archive)
